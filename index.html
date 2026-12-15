@@ -1,0 +1,119 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>PQOL1:{"id":"boot","ok":false}</title>
+<meta name="robots" content="noindex">
+</head>
+<body>
+<!--
+Self-hosted storage bridge for PinkQoL (Deadlock Panorama CitadelHTMLPanel).
+Requests arrive via URL hash: #pq1.<id>.<op>[.<arg>...]
+Answers return via document.title: PQOL1:<json> (always kept < 1300 chars, well below Chromium's 4096-char cap).
+-->
+<script>
+(function () {
+    "use strict";
+    var PROTOCOL = "pq1";
+    var TITLE_PREFIX = "PQOL1:";
+    var STORAGE_KEY = "pinkqol.configs.v1";
+    var MAX_VALUE_CHARS = 65536;
+    var CHUNK_SIZE = 800;
+    var INLINE_GET_LIMIT = 900;
+
+    var _initialHash = location.hash;
+    var _gotCommand = false;
+    var _getCache = "";
+    var _setBuf = [];
+
+    function answer(obj) {
+        document.title = TITLE_PREFIX + JSON.stringify(obj);
+    }
+
+    function fromBase64Url(s) {
+        var b64 = String(s || "").replace(/-/g, "+").replace(/_/g, "/");
+        while (b64.length % 4) { b64 += "="; }
+        var bin = atob(b64);
+        var bytes = new Uint8Array(bin.length);
+        for (var i = 0; i < bin.length; i++) { bytes[i] = bin.charCodeAt(i); }
+        return new TextDecoder("utf-8").decode(bytes);
+    }
+
+    var storageOk = false;
+    try {
+        localStorage.setItem(STORAGE_KEY + ".probe", "1");
+        localStorage.removeItem(STORAGE_KEY + ".probe");
+        storageOk = true;
+    } catch (e) {}
+
+    function handle(fragment) {
+        var parts = String(fragment || "").replace(/^#/, "").split(".");
+        if (parts.length < 3 || parts[0] !== PROTOCOL) { return; }
+        var id = parts[1];
+        var op = parts[2];
+        if (!/^[A-Za-z0-9_-]{1,32}$/.test(id)) { return; }
+        _gotCommand = true;
+        try {
+            if (op === "ping") {
+                answer({ id: id, ok: true, op: op, storageOk: storageOk, v: 2 });
+            } else if (op === "get") {
+                var raw = localStorage.getItem(STORAGE_KEY);
+                if (raw === null || raw.length <= INLINE_GET_LIMIT) {
+                    _getCache = "";
+                    answer({ id: id, ok: true, op: op, value: raw });
+                } else {
+                    _getCache = raw;
+                    var chunks = Math.ceil(raw.length / CHUNK_SIZE);
+                    answer({ id: id, ok: true, op: op, chunks: chunks, len: raw.length });
+                }
+            } else if (op === "getc") {
+                var gi = parseInt(parts[3] || "0", 10);
+                if (!(gi >= 0)) { throw new Error("bad chunk idx"); }
+                var slice = _getCache.slice(gi * CHUNK_SIZE, (gi + 1) * CHUNK_SIZE);
+                answer({ id: id, ok: true, op: op, idx: gi, chunk: slice });
+            } else if (op === "set") {
+                var value = fromBase64Url(parts[3] || "");
+                if (value.length > MAX_VALUE_CHARS) { throw new Error("value too long"); }
+                localStorage.setItem(STORAGE_KEY, value);
+                answer({ id: id, ok: localStorage.getItem(STORAGE_KEY) === value, op: op, len: value.length });
+            } else if (op === "setc") {
+                var si = parseInt(parts[3] || "0", 10);
+                if (!(si >= 0) || si > 256) { throw new Error("bad setc idx"); }
+                if (si === 0) { _setBuf = []; }
+                _setBuf[si] = parts[4] || "";
+                answer({ id: id, ok: true, op: op, idx: si });
+            } else if (op === "setf") {
+                var joined = _setBuf.join("");
+                _setBuf = [];
+                var fullVal = fromBase64Url(joined);
+                if (fullVal.length > MAX_VALUE_CHARS) { throw new Error("value too long"); }
+                localStorage.setItem(STORAGE_KEY, fullVal);
+                answer({ id: id, ok: localStorage.getItem(STORAGE_KEY) === fullVal, op: op, len: fullVal.length });
+            } else if (op === "del") {
+                localStorage.removeItem(STORAGE_KEY);
+                _getCache = "";
+                _setBuf = [];
+                answer({ id: id, ok: true, op: op });
+            } else {
+                answer({ id: id, ok: false, op: op, err: "unknown op" });
+            }
+        } catch (e) {
+            answer({ id: id, ok: false, op: op, err: String(e && e.message || e) });
+        }
+    }
+
+    window.addEventListener("hashchange", function () {
+        if (location.hash === _initialHash && !_gotCommand) { return; }
+        handle(location.hash);
+    });
+
+    answer({ id: "ready", ok: storageOk, v: 2 });
+    setTimeout(function () {
+        if (!_gotCommand) {
+            answer({ id: "ready", ok: storageOk, v: 2, r: 1 });
+        }
+    }, 200);
+})();
+</script>
+</body>
+</html>
